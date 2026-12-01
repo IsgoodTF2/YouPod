@@ -849,6 +849,8 @@ async function ytApi(path, params) {
     const reason = j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason;
     if (reason === "quotaExceeded" || reason === "dailyLimitExceeded" || r.status === 429) throw { quota: true, message: "YouPod's searches for today are used up (they come back tomorrow). Use Search on YouTube, copy a song's link, and paste it in the box under the search." };
     if (reason === "keyInvalid" || r.status === 400) throw { message: "The YouTube key isn't working. Check it in Settings → YouTube Setup." };
+    // the key only works from YouPod's own pages: some browsers and privacy add-ons hide which page asked
+    if (reason === "forbidden" || reason === "ipRefererBlocked") throw { message: "Google blocked this because your browser hid that the search came from YouPod (some browsers and privacy add-ons do this). Pasting a YouTube link below still works." };
     if (r.status === 403) throw { message: "YouTube said no (" + (reason || "403") + "). Check the key's website settings." };
     if (reason === "playlistNotFound" || r.status === 404) throw { message: "That playlist is private or was deleted." };
     throw { message: "YouTube didn't answer (error " + r.status + ")." };
