@@ -58,7 +58,7 @@ body {
   .title { grid-area: title; }
   .ipod-wrap { grid-area: pod; }
   .side { grid-area: side; align-items: stretch; padding-top: 8px; }
-  .side .sp-link, .side .song-actions { align-self: flex-start; }
+  .side .sp-link, .side .song-actions, .side .list-actions { align-self: flex-start; }
   .side .song-btns, .side .add-menu { justify-content: flex-start; }
   .side .hints { justify-content: flex-start; }
   .side .credits { align-items: flex-start; text-align: left; }
@@ -627,6 +627,11 @@ kbd {
     <div class="add-menu" id="addMenu" hidden role="group" aria-label="Add the playing song to a playlist"></div>
   </div>
 
+  <div class="song-btns list-actions" id="listActions" hidden role="group" aria-label="Keep this YouTube playlist">
+    <button type="button" class="like-btn" id="saveListBtn"><b aria-hidden="true">+</b><span>Save as a YouPod playlist</span></button>
+    <button type="button" class="like-btn" id="likeAllBtn"><b aria-hidden="true">♥</b><span>Add all to Liked Songs</span></button>
+  </div>
+
   <a class="sp-link" id="spLink" href="https://www.youtube.com/" target="_blank" rel="noopener" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg>
     <span id="spLinkText">Open on YouTube</span>
@@ -852,7 +857,7 @@ async function ytApi(path, params) {
     // the key only works from YouPod's own pages: some browsers and privacy add-ons hide which page asked
     if (reason === "forbidden" || reason === "ipRefererBlocked") throw { message: "Google blocked this because your browser hid that the search came from YouPod (some browsers and privacy add-ons do this). Pasting a YouTube link below still works." };
     if (r.status === 403) throw { message: "YouTube said no (" + (reason || "403") + "). Check the key's website settings." };
-    if (reason === "playlistNotFound" || r.status === 404) throw { message: "That playlist is private or was deleted." };
+    if (reason === "playlistNotFound" || r.status === 404) throw { message: "That playlist is private or was deleted. If it's yours, set it to Unlisted or Public on YouTube, then try again." };
     throw { message: "YouTube didn't answer (error " + r.status + ")." };
   }
   return j;
@@ -914,22 +919,36 @@ function ytSearch(q, max = 25) {
       .map(x => ytItem(x.id.videoId, decode(x.snippet.title), artistOf(x.snippet.channelTitle))));
   });
 }
-// a pasted YouTube link: a video, a playlist, or both (youtube.com, youtu.be, music.youtube.com, shorts)
+// a pasted YouTube or YouTube Music link: a video, a playlist, or both.
+// Links that can't open (private Liked Music, mixes, album pages) come back with a `problem` to show.
+const PRIVATE_LISTS = {
+  LM: "Your Liked Music playlist is private, so only YouTube can open it. Make a copy you can share: in YouTube Music open Liked Music, tap ⋮, pick Add to playlist, make a new playlist set to Unlisted, then paste that playlist's link here.",
+  LL: "Your Liked videos playlist is private, so only YouTube can open it. Make a copy: open it on YouTube, tap ⋮, pick Save or Add to playlist, make a new Unlisted playlist, then paste that playlist's link here.",
+  WL: "Watch Later is private, so only YouTube can open it. Add those videos to a new Unlisted playlist, then paste that playlist's link here.",
+};
 function parseYtLink(text) {
   const t = String(text).trim();
   let u;
   try { u = new URL(/^https?:\/\//i.test(t) ? t : "https://" + t); } catch (e) { return null; }
   const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, "");
-  let v = null;
+  if (host !== "youtu.be" && host !== "youtube.com" && host !== "youtube-nocookie.com") return null;
+  let v = null, list = u.searchParams.get("list");
   if (host === "youtu.be") v = u.pathname.split("/")[1];
-  else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+  else {
     v = u.searchParams.get("v");
     const m = u.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/);
     if (m) v = m[1];
-  } else return null;
-  const list = u.searchParams.get("list");
-  const out = { v: /^[A-Za-z0-9_-]{11}$/.test(v || "") ? v : null, list: list && /^[A-Za-z0-9_-]{10,64}$/.test(list) ? list : null };
-  return out.v || out.list ? out : null;
+    // YouTube Music pages: /browse/VL<playlist> is a playlist; /browse/MPRE… is an album page
+    const b = u.pathname.match(/^\/browse\/([A-Za-z0-9_-]+)/);
+    if (b && b[1].startsWith("VL")) list = b[1].slice(2);
+    else if (b && b[1].startsWith("MPRE")) return { problem: "Album pages can't open here. On YouTube Music, open the album, tap ⋮ then Share, copy that link (it's a playlist link) and paste it here." };
+    else if (b || /^\/(channel|c|user|@)/.test(u.pathname)) return { problem: "Artist and channel pages can't open here. Paste a song or a playlist link instead." };
+  }
+  v = /^[A-Za-z0-9_-]{11}$/.test(v || "") ? v : null;
+  if (list && PRIVATE_LISTS[list] && !v) return { problem: PRIVATE_LISTS[list] };
+  if (list && /^RD(?!CLAK)/.test(list) && !v) return { problem: "Mixes and radios are made fresh by YouTube for each person, so they can't open here. Paste a song or a normal playlist link." };
+  list = list && /^[A-Za-z0-9_-]{10,64}$/.test(list) && !/^RD(?!CLAK)/.test(list) ? list : null;   // RDCLAK… = YouTube Music's own playlists
+  return v || list ? { v, list } : null;
 }
 // one video's name and channel: costs 1 unit, not a search
 async function ytVideoInfo(id) {
@@ -1621,7 +1640,7 @@ function render() {
       + listHTML([{ label: "Use My YouTube Account", value: S.premium ? "On" : "Off" }, { label: "Sign In to YouTube", chev: true }], "premium");
   } else if (v === "about") {
     html = `<div class="help"><div class="help-inner" style="transform:translateY(${-NAV.help * 18}px)">
-      <p><b>YouPod</b> · version 8</p>
+      <p><b>YouPod</b> · version 9</p>
       <p>Created by <b>Aaron</b>.</p>
       <p>Music plays through YouTube. The video plays on the screen next to the YouPod, and the YouPod is the remote.</p>
       <p class="dim">Playlists: ${playlists.length} · Songs played: ${history.length}</p>
@@ -1636,7 +1655,7 @@ function render() {
       <p><b>Recommended</b> learns from your ♥ Liked Songs and the songs you play. Your Mix mixes artists you like with new ones; New Artists is only new ones.</p>
       <p><b>Like a song:</b> tap the ♡ Like button next to the YouPod, or on Now Playing press the centre button and pick ♥ Like. In any list, press L to like the song you're pointing at. Liked songs show a ♥ and go in Playlists → ♥ Liked Songs.</p>
       <p><b>Search</b> finds songs or whole YouTube playlists. Pick Songs or Playlists next to the search box.</p>
-      <p><b>Paste a link:</b> copy any YouTube song or playlist link and paste it under the search box. It plays without using a search.</p>
+      <p><b>Paste a link:</b> copy any YouTube or YouTube Music song or playlist link and paste it under the search box. It plays without using a search. With a playlist open, Save as a YouPod playlist or Add all to Liked Songs keeps it.</p>
       <p><b>Add to a playlist:</b> tap + Add to Playlist next to the YouPod and pick one. In any list, press A to add the song you're pointing at. Or on Now Playing, press the centre button and pick Add to Playlist.</p>
       <p><b>Make a playlist:</b> Playlists → + New Playlist, or pick + New Playlist when adding a song.</p>
       <p><b>Battery:</b> click the charging port on the bottom edge to plug in or unplug.</p>
@@ -1712,8 +1731,34 @@ $("#addMenu").addEventListener("click", e => {
   closeAddMenu();
   render();
 });
+// "Save as a YouPod playlist" / "Add all to Liked Songs" while a YouTube playlist is open
+const openYtList = () => view() === "list" && NAV.list && NAV.list.ytList && NAV.list.items && NAV.list.items.length ? NAV.list : null;
+function updateListActions() { $("#listActions").hidden = !openYtList(); }
+$("#saveListBtn").addEventListener("click", e => {
+  const L = openYtList();
+  if (!L) return;
+  clickSound();
+  playlists.push({ id: newId(), name: String(L.label).slice(0, 40) || "YouTube playlist", items: L.items.map(x => ({ ...x, t: Date.now() })) });
+  savePlaylists();
+  toast(`Saved “${L.label}” to Playlists (${L.items.length} songs)`, 3000);
+  if (e.detail) e.currentTarget.blur();
+  render();
+});
+$("#likeAllBtn").addEventListener("click", e => {
+  const L = openYtList();
+  if (!L) return;
+  clickSound();
+  const liked = likedPl(), have = new Set(liked.items.map(x => x.uri));
+  const add = L.items.filter(x => !have.has(x.uri)).map(x => ({ ...x, t: Date.now() }));
+  liked.items.push(...add);
+  savePlaylists();
+  toast(add.length ? `♥ Added ${add.length} songs to Liked Songs` : "They're all in Liked Songs already", 3000);
+  if (e.detail) e.currentTarget.blur();
+  render();
+});
 function updateSpLink() {
   updateLikeBtn();
+  updateListActions();
   const it = highlighted(), a = $("#spLink");
   if (it && it.url) {
     a.href = it.url;
@@ -1911,7 +1956,8 @@ async function playLink() {
   if (!CAN_PLAY) { msg.textContent = "Links play on the YouPod website, not inside claude.ai."; return; }
   if (BAT.dead) { msg.textContent = "The YouPod's battery is empty. Charge it first."; return; }
   const link = parseYtLink(text);
-  if (!link) { msg.textContent = "That doesn't look like a YouTube link. Copy it from the address bar or the Share button on YouTube."; return; }
+  if (!link) { msg.textContent = "That doesn't look like a YouTube or YouTube Music link. Copy it from the address bar or the Share button."; return; }
+  if (link.problem) { msg.textContent = link.problem; return; }
   $("#linkIn").blur();
   if (link.v) {
     msg.textContent = "Loading…";
@@ -1926,7 +1972,7 @@ async function playLink() {
   }
   msg.textContent = "";
   $("#linkIn").value = "";
-  const L = { label: "YouTube playlist", items: null, loader: async () => {
+  const L = { label: "YouTube playlist", ytList: link.list, items: null, loader: async () => {
     const [title, songs] = await Promise.all([ytPlaylistTitle(link.list), ytPlaylistSongs(link.list)]);
     L.label = title;
     return songs;
@@ -2058,7 +2104,7 @@ function select() {
   } else if (v === "find") {
     const F = NAV.find, it = F.items && F.items[s];
     if (it && it.kind === "playlist") {
-      const L = { label: it.name, items: null, loader: () => ytPlaylistSongs(it.id) };
+      const L = { label: it.name, ytList: it.id, items: null, loader: () => ytPlaylistSongs(it.id) };
       openList(L); loadList(L); return;
     }
     if (it) { playQueue("Search", F.items, s, false); return; }
